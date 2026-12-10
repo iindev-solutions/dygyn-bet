@@ -39,7 +39,7 @@ class Settings:
     web_app_url: str = os.getenv("WEB_APP_URL", "http://localhost:8000")
     db_path: str = os.getenv("DB_PATH", str(BASE_DIR / "data" / "dygyn.sqlite3"))
     admin_ids: list[int] = None  # type: ignore[assignment]
-    allow_dev_login: bool = _bool("ALLOW_DEV_LOGIN", True)
+    allow_dev_login: bool = _bool("ALLOW_DEV_LOGIN", False)
     enable_polling: bool = _bool("ENABLE_POLLING", False)
     seed_demo: bool = _bool("SEED_DEMO", False)
     auth_max_age_seconds: int = int(os.getenv("AUTH_MAX_AGE_SECONDS", "86400"))

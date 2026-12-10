@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import shutil
+import socket
 import time
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -46,13 +48,37 @@ _rate_buckets: dict[str, deque[float]] = defaultdict(deque)
 _bot_task: asyncio.Task[Any] | None = None
 
 
+def _ensure_public_host(hostname: str) -> None:
+    try:
+        infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError("Не удалось проверить адрес ссылки") from exc
+    if not infos:
+        raise ValueError("Не удалось проверить адрес ссылки")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if not ip.is_global:
+            raise ValueError("Ссылка ведёт на внутренний адрес")
+
+
 def validate_public_url(value: str) -> str:
     text = str(value or "").strip()
     if not text:
         return ""
     parsed = urlparse(text)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    if parsed.scheme not in {"http", "https"}:
         raise ValueError("source_url должен быть http(s)-ссылкой")
+    if not parsed.hostname:
+        raise ValueError("source_url должен содержать хост")
+    if parsed.username or parsed.password:
+        raise ValueError("Ссылка не должна содержать логин или пароль")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Некорректный порт в ссылке") from exc
+    if port not in {None, 80, 443}:
+        raise ValueError("Разрешены только порты 80 и 443")
+    _ensure_public_host(parsed.hostname)
     return text
 
 
@@ -68,8 +94,19 @@ def fetch_public_image(url: str) -> tuple[bytes, str]:
     image_url = validate_public_url(url)
     if not image_url:
         raise ValueError("Фото не указано")
-    with httpx.Client(timeout=8, follow_redirects=True) as client:
-        res = client.get(image_url, headers={"User-Agent": "dygyn-bet/0.1 image-proxy"})
+    headers = {"User-Agent": "dygyn-bet/0.1 image-proxy"}
+    with httpx.Client(timeout=8, follow_redirects=False) as client:
+        for _ in range(4):
+            res = client.get(image_url, headers=headers)
+            if res.is_redirect:
+                location = res.headers.get("location")
+                if not location:
+                    raise ValueError("Некорректный редирект")
+                image_url = validate_public_url(urljoin(image_url, location))
+                continue
+            break
+        else:
+            raise ValueError("Слишком много редиректов")
     if res.status_code >= 400:
         raise ValueError("Фото недоступно")
     final_url = urlparse(str(res.url))
